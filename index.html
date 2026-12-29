@@ -107,6 +107,7 @@ button,.btn,.tab{min-height:44px;touch-action:manipulation}@media(max-width:1100
 <main class="container" id="app"></main>
 <div class="toast" id="toast" role="status"></div>
 <script src="config.js"></script>
+<script src="video-config.js"></script>
 <script>
 
 'use strict';
@@ -219,25 +220,43 @@ odd:['Артық сөз','Артық сөзді тап ойыны','Әр жол�
 col:['Түстер','Түстер ойыны','Әр жолға: red = #dc2626 (кемінде 10)',r=>r.join(' = '),l=>{const[n,c]=l.split('=').map(x=>(x||'').trim());return n&&/^#[0-9a-f]{6}$/i.test(c)?[n,c]:null}],
 sents:['Сөйлемдер','Сөйлем құра ойынына қосымша сөйлемдер (дайындары сақталады)','Әр жолға: Мен кітап оқимын = I read a book','',l=>{const[k,e]=l.split('=').map(x=>(x||'').trim());return k&&e?[k,e]:null}]};
 const qLine=r=>r.join(' | '),qParse=l=>{const a=l.split('|').map(x=>x.trim()).filter(Boolean);return a.length>=3&&new Set(a.slice(1)).size===a.length-1?a:null};
-const vidOf=(li,i)=>((C.ed||{})[li+':'+i]||{}).video||((C.lessons.filter(x=>x.li===li)[i-DEF.cur[li].length]||{}).video)||'';
-function videoView(lvls){const all=CURRICULUM[LV];if(LS>=all.length)LS=0;const cur=vidOf(LV,LS),local=cur&&!/^https?:/.test(cur);
-return lvls()+`<section class="card"><label class="field"><span><b>1. Сабақты таңда</b></span><select class="g-area" id="vSel">${all.map((t,i)=>`<option value="${i}" ${i===LS?'selected':''}>${i+1}. ${esc(t)}${vidOf(LV,i)?' 🎬':''}</option>`).join('')}</select></label>
-<p class="muted">${cur?(local?'Бұл сабаққа видео файл жүктелген.':'Бұл сабаққа видео сілтемесі қойылған.'):'Бұл сабақта әзірге видео жоқ.'}</p>
-<label class="field"><span><b>2. YouTube немесе mp4 сілтемесі</b></span><input id="vUrl" value="${local?'':esc(cur)}" placeholder="https://youtu.be/..."></label>
-${SU_URL?'':'<label class="field"><span><b>немесе компьютерден видео файл</b><br><small class="muted">Файл тек осы браузерде көрінеді. Бәрі көруі үшін сілтеме қой.</small></span><input type="file" id="vFile" accept="video/*"></label>'}
-<div class="g-row"><button type="button" class="btn" id="vSave">Видеоны сақтау</button>${cur?'<button type="button" class="btn secondary" id="vDel">Видеоны өшіру</button>':''}</div></section>`}
-function bindVideo(keep){const $=i=>document.getElementById(i);if(!$('vSel'))return;$('vSel').onchange=e=>{LS=+e.target.value;admin()};
-const put=video=>{const k=LV+':'+LS,old=vidOf(LV,LS);C.ed={...C.ed,[k]:{...(C.ed||{})[k],video}};const own=C.lessons.filter(x=>x.li===LV)[LS-DEF.cur[LV].length];if(own)own.video=video;if(old.startsWith('idb:')&&old!==video)idb('readwrite',s=>s.delete(old)).catch(()=>{});keep();toast(video?'Видео сақталды':'Видео өшірілді')};
-$('vSave').onclick=async()=>{const file=$('vFile')&&$('vFile').files[0];let video=$('vUrl').value.trim();
-if(file){video='idb:'+Date.now();try{await idb('readwrite',s=>s.put(file,video))}catch{return toast('Видео сақталмады')}}
-else if(!/^https?:\/\//.test(video))return toast('http арқылы басталатын сілтеме қой немесе файл таңда');put(video)};
-if($('vDel'))$('vDel').onclick=()=>put('')}
+const VC=window.ZVIDEO||{},VURL=(VC.url||'').replace(/\/$/,''),CLOUD=!!(VURL&&VC.key);
+let VTOKEN=null,VMAP=null,VBUSY=false;
+const vidOf=(li,i)=>(VMAP&&VMAP[li+':'+i])||((C.ed||{})[li+':'+i]||{}).video||((C.lessons.filter(x=>x.li===li)[i-DEF.cur[li].length]||{}).video)||'';
+async function loadMap(){const r=await fetch(VURL+'/storage/v1/object/public/videos/videos.json?t='+Date.now(),{cache:'no-store'});if(r.ok)return r.json();if(/not.?found/i.test(await r.text()))return {};throw new Error('map')}
+function send(path,body,type,onp){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST',VURL+'/storage/v1/object/videos/'+path);
+x.setRequestHeader('apikey',VC.key);x.setRequestHeader('Authorization','Bearer '+VTOKEN);x.setRequestHeader('x-upsert','true');x.setRequestHeader('cache-control','no-cache');x.setRequestHeader('Content-Type',type);
+if(onp)x.upload.onprogress=e=>{if(e.lengthComputable)onp(Math.round(e.loaded/e.total*100))};x.onload=()=>{if(x.status<300)return res();if(x.status===401||/jwt|expired/i.test(x.responseText))VTOKEN=null;rej(new Error(x.responseText))};x.onerror=()=>rej(new Error('network'));x.send(body)})}
+const why=e=>/too large|exceeded|413/i.test(e.message)?'Файл тым үлкен (тегін тарифте 50 МБ дейін)':/security|unauthorized|403|jwt|expired/i.test(e.message)?'Рұқсат жоқ: қайта кір, SQL-дегі email-ді тексер':'Жүктелмеді. Интернет пен баптауды тексер';
+function videoView(lvls){const all=CURRICULUM[LV];if(LS>=all.length)LS=0;
+if(CLOUD&&!VTOKEN)return `<section class="card"><h3>Видео жүктеу үшін кір</h3><label class="field"><span>Email</span><input id="vMail" type="email" autocomplete="username"></label><label class="field"><span>Құпия сөз</span><input id="vPass" type="password" autocomplete="current-password"></label><button type="button" class="btn" id="vLogin">Кіру</button></section>`;
+const cur=vidOf(LV,LS);
+return lvls()+`<section class="card">${CLOUD?'':'<p style="color:#c0392b"><b>Видео әзірге тек осы браузерде көрінеді.</b> Барлығына көрінуі үшін video-config.js файлын толтыр.</p>'}
+<label class="field"><span><b>Сабақты таңда</b></span><select class="g-area" id="vSel">${all.map((t,i)=>`<option value="${i}" ${i===LS?'selected':''}>${i+1}. ${esc(t)}${vidOf(LV,i)?' 🎬':''}</option>`).join('')}</select></label>
+<p class="muted">${cur?'Бұл сабақта видео бар.':'Бұл сабақта әзірге видео жоқ.'}</p>
+<input type="file" id="vFile" accept="video/mp4,video/webm,video/quicktime" hidden>
+<div class="g-row"><button type="button" class="btn" id="vPick">📹 ${cur?'Видеоны ауыстыру':'Видео қою'}</button>${cur?'<button type="button" class="btn secondary" id="vDel">Видеоны өшіру</button>':''}</div>
+<p id="vStat" role="status"></p></section>`}
+function bindVideo(keep){const $=i=>document.getElementById(i);
+if(CLOUD&&$('vLogin'))$('vLogin').onclick=async()=>{try{const r=await fetch(VURL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:VC.key,'Content-Type':'application/json'},body:JSON.stringify({email:$('vMail').value.trim(),password:$('vPass').value})});if(!r.ok)return toast('Email немесе құпия сөз қате');const t=(await r.json()).access_token;VMAP=await loadMap();VTOKEN=t;admin()}catch{toast('Supabase-ке қосылмады')}};
+if(!$('vSel'))return;const key=LV+':'+LS;
+$('vSel').onchange=e=>{LS=+e.target.value;admin()};
+const local=video=>{const old=vidOf(LV,LS);C.ed={...C.ed,[key]:{...(C.ed||{})[key],video}};const own=C.lessons.filter(x=>x.li===LV)[LS-DEF.cur[LV].length];if(own)own.video=video;if(old.startsWith('idb:'))idb('readwrite',s=>s.delete(old)).catch(()=>{});keep()};
+const cloud=async url=>{const map=await loadMap(),old=map[key];if(url)map[key]=url;else delete map[key];await send('videos.json',JSON.stringify(map),'application/json');VMAP=map;
+if(old)fetch(VURL+'/storage/v1/object/videos/'+old.split('/').pop(),{method:'DELETE',headers:{apikey:VC.key,Authorization:'Bearer '+VTOKEN}}).catch(()=>{})};
+const busy=on=>{VBUSY=on;['vPick','vDel','vSel'].forEach(i=>{if($(i))$(i).disabled=on})};
+$('vPick').onclick=()=>$('vFile').click();
+$('vFile').onchange=async()=>{const file=$('vFile').files[0];if(!file||VBUSY)return;busy(true);const stat=$('vStat');stat.textContent='Жүктелуде…';
+try{if(CLOUD){const name=`lesson-${LV}-${LS}-${Date.now()}.${(file.name.split('.').pop()||'mp4').toLowerCase().replace(/[^a-z0-9]/g,'')}`;await send(name,file,file.type||'video/mp4',p=>stat.textContent='Жүктелуде: '+p+'%');await cloud(VURL+'/storage/v1/object/public/videos/'+name);busy(false);admin();toast('Видео барлық оқушыға қойылды')}
+else{const id='idb:'+Date.now();await idb('readwrite',s=>s.put(file,id));busy(false);local(id);toast('Видео сақталды (тек осы браузерде)')}}
+catch(e){busy(false);stat.textContent=why(e)}};
+if($('vDel'))$('vDel').onclick=async()=>{busy(true);try{if(CLOUD){await cloud('');}busy(false);const c=vidOf(LV,LS);if(c)local('');else admin();toast('Видео өшірілді')}catch(e){busy(false);$('vStat').textContent=why(e)}}}
 function editorHTML(lvls,id){
 if(ATAB==='lessons'){const all=CURRICULUM[LV];if(LS>=all.length)LS=0;const e=(C.ed||{})[LV+':'+LS]||{},base=DEF.cur[LV].length,own=C.lessons.filter(x=>x.li===LV)[LS-base]||{};
 let at=0;const opts=WL.map((n,w)=>{const from=at;at=w===4?all.length:at+n;return `<optgroup label="${w+1}-апта">${all.slice(from,at).map((t,k)=>`<option value="${from+k}" ${from+k===LS?'selected':''}>${from+k+1}. ${esc(t)}${(C.ed||{})[LV+':'+(from+k)]?' ✎':''}</option>`).join('')}</optgroup>`}).join('');
 return lvls()+`<section class="card"><label class="field"><span><b>1. Сабақты таңда</b></span><select class="g-area" id="eSel">${opts}</select></label><div class="g-row"><button type="button" class="btn secondary small" id="eNew">+ Жаңа сабақ қосу</button>${LS>=base?'<button type="button" class="btn secondary small" id="eDrop">Осы сабақты өшіру</button>':''}</div></section>
 <section class="card"><h3>2. Өзгертіп, «Сақтау» бас</h3><label class="field"><span><b>Сабақ тақырыбы</b></span><input id="eTitle" value="${esc(all[LS])}"></label>
-<label class="field"><span><b>Видео сабақ</b><br><small class="muted">YouTube немесе mp4 сілтемесі. Бос болса, видео шықпайды.</small></span><input id="eVideo" value="${esc([e.video,own.video].find(x=>/^http/.test(x||''))||'')}"></label>
+<input type="hidden" id="eVideo" value="${esc([e.video,own.video].find(x=>/^http/.test(x||''))||'')}"><div class="g-row"><button type="button" class="btn" id="eToVideo">📹 Видео қою</button></div>
 ${area('eText','Оқу мәтіні','Бос қалдырсаң, дайын түсіндірме шығады.',e.text||own.text||'',8)}
 ${area('eVocab','Сөздік','Әр жолға: english = қазақша',(e.vocab||DEF.vocab[LV]).map(v=>v[0]+' = '+v[1]).join('\n'))}
 ${area('eEx','Жаттығулар','Әр жолға: сұрақ | дұрыс жауап | қате жауап | қате жауап. Бос болса, сөздіктен өзі құрылады.',(e.ex||[]).map(qLine).join('\n'))}
@@ -278,7 +297,7 @@ if(['lessons','week','games'].includes(ATAB))h=editorHTML(lvls,id);
 app.innerHTML=`<aside class="side"><div class="sbrand">ZENGLISH<small>Админ панель</small></div>${tabs.map(([k,n])=>`<button type="button" class="tab ${ATAB===k?'active':''}" data-at="${k}">${n}</button>`).join('')}<a href="AI_English_Academy.html" target="_blank" rel="opener">↗ Сайтты ашу</a></aside><div class="amain"><header class="atop"><h1>${tabs.find(t=>t[0]===ATAB)[1]}</h1>${ATAB==='users'?`<input id="aQ" placeholder="Іздеу…" aria-label="Іздеу" value="${esc(QUERY)}">`:''}<button type="button" class="btn small" id="aPub">⬇ Барлығына жариялау</button><button type="button" class="btn secondary small" id="aRef">Жаңарту</button><button type="button" class="btn secondary small" id="aTheme" aria-label="Тақырып">◐</button><button type="button" class="btn secondary small" id="aOut">Шығу</button></header><div class="adm">${h}</div></div>`;
 const on=(i,f)=>{if($(i))$(i).onclick=f},each=(s,f)=>document.querySelectorAll(s).forEach(f),put=patch=>{if(SU_URL){const old=(ROWS.find(r=>r.data.email===AOPEN&&r.cmd)||{}).cmd;req('/rest/v1/aea_students?data->>email=eq.'+encodeURIComponent(AOPEN),{cmd:{id:Date.now(),patch:{...(old&&old.patch),...patch}}},'PATCH').then(()=>pull(true));return}state=loadState();state.users[AOPEN]={...state.users[AOPEN],...patch};save();admin()},keep=()=>{saveContent();if(SU_URL)pushContent();admin()};
 on('aOut',()=>{AOK=false;TOKEN=null;clearInterval(cloudStart.t);admin()});on('aRef',()=>{if(SU_URL)return pull(true);state=loadState();applyContent();admin()});on('aTheme',()=>{document.body.classList.toggle('dark');try{localStorage.setItem('aea_admin_dark',document.body.classList.contains('dark')?1:'')}catch{}});
-if($('toVideo'))$('toVideo').onclick=()=>{ATAB='video';admin()};bindVideo(keep);
+if($('toVideo'))$('toVideo').onclick=()=>{ATAB='video';admin()};if($('eToVideo'))$('eToVideo').onclick=()=>{ATAB='video';admin()};bindVideo(keep);
  each('[data-at]',b=>b.onclick=()=>{ATAB=b.dataset.at;admin()});each('[data-lv]',b=>b.onclick=()=>{LV=+b.dataset.lv;admin()});each('[data-tm]',b=>b.onclick=()=>{TMODE=b.dataset.tm;admin()});each('[data-open]',b=>b.onclick=()=>{AOPEN=AOPEN===b.dataset.open?null:b.dataset.open;admin()});
 const find=()=>each('[data-open]',b=>b.closest('.card').hidden=!(b.textContent+b.dataset.open).toLowerCase().includes(QUERY.toLowerCase()));if($('aQ')){$('aQ').oninput=e=>{QUERY=e.target.value;find()};find()}
 on('aSet',()=>{put({level:+$('aLv').value,placementDone:true});toast('Деңгей өзгертілді')});
